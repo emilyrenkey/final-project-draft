@@ -37,19 +37,27 @@ The template contains no analysis code: every function and figure is yours.
 ```{r}
 #| label: setup
 #| message: false
+#| warning: false
 library(tidyverse)
 library(tictoc)
 library(tidylog)
+library(paletteer)
+library(glmmTMB)
 
 # load package managed by The Marmot Project to export data to .csv for accessibility
 library(ybamaRmot)
 # load and export blood smear data
 blood_raw <- ybamaRmot::tb_bloodcount |>
-  subset(useful_smear == "1")
+  subset(useful_smear == "1") |>
+  select(-c(platelets, comments, person, id, useful_smear))
 write_csv(blood_raw, "blood_raw.csv")
 # load and export all social data on allogrooming 
 allogroom_raw <- ybamaRmot::tb_socint |>
-  subset(interac_type == "allogroom") # chose not to take out obs with "initiator unknown" since for allogrooming this seems like a product of us not keeping track of that and no obs before 2021 have initiator known. 
+  subset(interac_type == "allogroom") |>
+  select(-c(jdate, time, location, uid_win, nb_indiv, obs,
+            ini_known))
+
+# chose not to take out obs with "initiator unknown" since for allogrooming this seems like a product of us not keeping track of that and no obs before 2021 have initiator known. 
 write_csv(allogroom_raw, "allogroom_raw.csv") 
 
 #calculate each marmot’s age in each year from function in marmot package.
@@ -60,7 +68,24 @@ surv_data <- ybamaRmot::tb_annualid |>
     year_uid = as.factor(paste(year, uid, sep = "_"))
   ) |>
   merge(tb_colony, by = "col_area") |>
-  select(year_uid, uid, colony, age)
+  select(year_uid, uid, colony, age, nboffspring)
+
+# add age class and breeding status
+
+surv_data <- surv_data |>
+  mutate(
+    nboffspring = replace_na(nboffspring, 0), 
+    ageclass = case_when(
+      age < 1  ~ "Pup",
+      age == 1 ~ "Yearling",
+      age > 1  ~ "Adult"),
+    ageclass_breeding = case_when(
+      age < 1                    ~ "Pup",
+      age == 1                   ~ "Yearling",
+      age > 1 & nboffspring >= 1 ~ "Breeding",
+      age > 1 & nboffspring == 0 ~ "Nonbreeding")
+  )
+
 write_csv(surv_data, "surv_data.csv")
 ```
 
@@ -69,11 +94,11 @@ write_csv(surv_data, "surv_data.csv")
 
 *Route*: My own, using data from The Marmot Project [@ybamaRmot]
 
-*Question*: Is allogrooming associated with immune health in a facultatively social mammal?
+*Question*: Is allogrooming associated with neutrophil-to-lymphocyte ratio in a facultatively social mammal?
 
 *Background and Prediction*: Allogrooming is an affiliative social behavior where animals clean one another to facilitate social bonding [@RAULT2019113]. In multiple rodent species, distressed animals exhibit fewer anxiety-like behaviors after receiving allogrooming [@LIM2023105391]. In primates, receiving grooming has shown to reduce stress through lowering heart rate and releasing opioids in the blood, and decreasing stress related behaviors [@YATES2022104740]. Low levels of maternal licking and grooming alter the stress-response of their offspring, leading to heightened stress reactivity and more anxious or fearful behavior in adulthood [@PETELLE201786]. Quantification of leukocyte profiles is a common measure of immunocompetence. Lymphocytes and neutrophils are the two most abundant types of white blood cells found in the immune system of mammals. Neutrophils increase and/or lymphocytes decrease in response to chronic stress through the elevation of glucocorticoids (GCs) [@MARTIN200970]. Because of this, neutrophil to lymphocyte ratios (NLR) often serves as a marker of chronic stress due to the delay between exposure of a stressor and the blood cell response. I hypothesize there will be a negative relationship between allogrooming and neutrophil to lymphocyte ratios (NLR), where individuals with a lower NLR give and receive allogrooming more than individuals with a high NLR. Alternatively, this relationship may nonlinear, as allogrooming could function as a self-soothing behavior, meaning there is a chance individuals engaging in this behavior more are using it as a coping mechanism from undergoing more stressful situations, so individuals who give and receive more allogrooming have a higher NLR.    
 
-GitHub repository link:
+GitHub repository link: https://github.com/emilyrenkey/final-project.git
 :::
 
 # Question
@@ -81,13 +106,11 @@ GitHub repository link:
 <!--
 QUESTION (4 points), in one or two paragraphs:
 
-- Why would a biologist want to know the answer? 
-- Where do the data come from? Cite the paper and the data, for example
-  [@donihue2018; @donihue2019data].
-- What is one row, and what are the units of the variables you use?
+Allogrooming has been shown to alleviate stress in many species, and neutrophil-to-lymphocyte ratios serve as a physiological marker of chronic stress. Yellow-bellied marmots (*Marmota flaviventer*), are facultatively social, meaning they can live either alone or in groups, and may shift between the two (cite!!!!!!!). Providing insights into the association between allogrooming and NLR could show a potential health benefit of affiliative social behavior. The data for this analysis come from a long-term study population of yellow-bellied marmots located in and around the Rocky Mountain Biological Laboratory in Gothic, CO [@ybamaRmot]. 
+
+I used four datasets to create a file containing all of the necessary information for this analysis. The final dataframe, 'allogroom_NLR_full' shows one row per NLR value. Allogrooming is calculated as a rate, where the number of times an individual was observed by a researcher giving allogrooming, receiving allogrooming and the total number of both, in a year is divided by the total time that marmot was observed . The NLR for each sample was determined by counting white blood cells until a total of 100 white blood cells were counted or until 30 min had passed, whichever occurred first. 
 
 -->
-
 
 
 # Data
@@ -105,10 +128,11 @@ table with the tidyverse.
 blood_raw <- read_csv("data/blood_raw.csv")
 allogroom_raw <- read_csv("data/allogroom_raw.csv")
 surv_data <- read_csv("data/surv_data.csv")
+# This data comes from the same source, but was saved separately as the calculation required multiple functions and was unnecessary to include it all in the code. I'm happy to include these functions if deemed appropriate. 
+time_observed <- read_csv("data/timeobserved.csv") # total time that marmot was observed within a year to df (in hours)
 
 # clean blood dataset and calculate NLR
 blood_cleaned <- blood_raw |>
-  subset(useful_smear = 1) |>
   separate_wider_delim(  # separate date, time, and uid into three columns
     cols = date_time_uid,
     delim = ".",
@@ -155,14 +179,26 @@ allogrooms_per_year <- allogroom_cleaned |>
 # left_join 'blood_cleaned' with 'allogrooms_per_year' to add allogrooming data on to all blood smear data 
 
 allogroom_NLR <- left_join(blood_cleaned, allogrooms_per_year, by = "year_uid")
-allogroom_NLR_full <- inner_join(allogroom_NLR, surv_data, by = "year_uid")
 
-# replace 'NA' with zeros for received, initiated and total allogrooms
-allogroom_NLR_full <- allogroom_NLR_full |>
+allogroom_NLR_surv <- inner_join(allogroom_NLR, surv_data, by = "year_uid")
+
+all_rates <- left_join(allogroom_NLR_surv, time_observed, by = c("year_uid", "colony"))
+
+
+# replace 'NA' with zeros for received, initiated and total allogrooms and calculate allogrooming rate
+all_rates <- all_rates |>
   mutate(across(c(received_grooming, 
                   initiated_grooming, 
                   total_allogrooms),
-                  ~ replace_na(.x, 0)))
+                  ~ replace_na(.x, 0))) |>
+  filter(!is.na(age)) |> # remove marmots of unknown age
+  mutate(initiated_rate = initiated_grooming / total_time_observed, 
+         received_rate = received_grooming / total_time_observed, 
+         total_rate = total_allogrooms / total_time_observed)
+
+# decide on a cutoff point to exclude marmots under a certain number of hours observed
+hist(all_rates$total_time_observed, breaks = 40)
+
 ```
 
 <!--
@@ -178,9 +214,31 @@ color-blind readers. Refer to it in the text as @fig-data.
 
 # Time spent allogrooming versus time spent receiving allogrooming 
 
+# Because much of this data comes before we marked whether or not initiator was "known", show that giving and receiving allogrooming are positively correlated
 
+ggplot(data = all_rates,
+       aes(x = initiated_rate, 
+           y = received_rate)
+       ) + 
+  geom_point(
+    color = "grey", size = 3, alpha = .6
+  ) +
+  scale_shape_manual(values = c(21, 22, 23)) +
+  geom_smooth(method = "lm", colour = "black", fill = "grey70") +
+  labs(
+    x = "Receipient of Grooming (# of times per total time observed)",
+    y = "Provider of Grooming (# of times per total time observed)",
+    title = "Giving and Receiving Grooming are Positively Correlated"
+  ) +
+   jtools::theme_nice() +
+   theme(
+        axis.text = element_text(size = 12),
+        axis.title = element_text(size = 14),
+        plot.title = element_text(size = 16),
+        legend.title = element_blank()
+   )
 
-# NLR versus total allogroom
+# NLR versus received allogrooming
 
 ```
 
@@ -202,6 +260,37 @@ Why this number:
 
 ```{r}
 #| label: measure
+
+marmots_nested <- all_rates |>
+    group_by(ageclass_breeding) |>
+    nest() |>
+    ungroup() |>
+    arrange(ageclass_breeding)
+
+penguins_nested |>
+    mutate(n = map_vec(data, nrow))
+
+
+m1 <- glmmTMB(NLR ~ scale(total_rate) + 
+            trypanosomes +
+              (1 | uid) +
+              (1 | colony) +
+              ageclass_breeding +
+              nboffspring +
+              (1 | year), 
+            family = tweedie(link = "log"),
+            data = all_rates)
+
+simulateResiduals(m1)
+
+model_1 <- function(df) {
+  glmer(NLR ~ scale(total_rate) + 
+          (1 | uid) +
+          (1 | colony.x) +
+          (1 | year), 
+        family = Gamma(link = "log"),
+        data = all_rates)
+}
 
 ```
 
