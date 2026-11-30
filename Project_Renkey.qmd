@@ -216,6 +216,7 @@ color-blind readers. Refer to it in the text as @fig-data.
 
 # Because much of this data comes before we marked whether or not initiator was "known", show that giving and receiving allogrooming are positively correlated
 
+
 ggplot(data = all_rates,
        aes(x = initiated_rate, 
            y = received_rate)
